@@ -2,6 +2,7 @@ import time
 import sqlite3
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image
 from ultralytics import YOLO
 from camera_input_live import camera_input_live
@@ -199,6 +200,85 @@ with tab_scan:
 
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
+
+        # --- SWITCH KAMERA DEPAN / BELAKANG ---
+        arah_kamera = st.radio(
+            "Switch Kamera:",
+            ["📷 Kamera Belakang", "🤳 Kamera Depan"],
+            horizontal=True,
+            key="switch_arah_kamera",
+        )
+        facing_mode = "environment" if arah_kamera == "📷 Kamera Belakang" else "user"
+
+        if st.session_state.get("active_facing_mode") != facing_mode:
+            st.session_state["active_facing_mode"] = facing_mode
+            st.session_state["last_frame"] = None
+
+        components.html(
+            f"""
+            <script>
+            (function() {{
+                const targetFacing = "{facing_mode}";
+                const pWin = window.parent;
+                pWin.__kiosFacingMode = targetFacing;
+
+                function patchMediaDevices(win) {{
+                    try {{
+                        if (!win || !win.navigator || !win.navigator.mediaDevices) return;
+                        const md = win.navigator.mediaDevices;
+                        if (md.__kiosPatched) return;
+                        md.__kiosPatched = true;
+
+                        const origGetUserMedia = md.getUserMedia.bind(md);
+                        md.getUserMedia = function(constraints) {{
+                            const mode = pWin.__kiosFacingMode || targetFacing;
+                            const nextConstraints = Object.assign({{}}, constraints || {{}});
+                            if (nextConstraints.video) {{
+                                const baseVideo = (typeof nextConstraints.video === "object")
+                                    ? Object.assign({{}}, nextConstraints.video)
+                                    : {{}};
+                                baseVideo.facingMode = {{ ideal: mode }};
+                                nextConstraints.video = baseVideo;
+                            }}
+                            return origGetUserMedia(nextConstraints);
+                        }};
+                    }} catch (e) {{}}
+                }}
+
+                function patchAllIframes() {{
+                    patchMediaDevices(pWin);
+                    const iframes = pWin.document.querySelectorAll("iframe");
+                    iframes.forEach((ifr) => {{
+                        try {{
+                            if (ifr.contentWindow) patchMediaDevices(ifr.contentWindow);
+                        }} catch (e) {{}}
+                    }});
+                }}
+
+                patchAllIframes();
+
+                if (!pWin.__kiosObserver) {{
+                    pWin.__kiosObserver = new pWin.MutationObserver((mutations) => {{
+                        mutations.forEach((m) => {{
+                            m.addedNodes.forEach((node) => {{
+                                if (node.tagName === "IFRAME") {{
+                                    try {{ if (node.contentWindow) patchMediaDevices(node.contentWindow); }} catch (e) {{}}
+                                    node.addEventListener("load", () => {{
+                                        try {{ if (node.contentWindow) patchMediaDevices(node.contentWindow); }} catch (e) {{}}
+                                    }});
+                                }}
+                            }});
+                        }});
+                        patchAllIframes();
+                    }});
+                    pWin.__kiosObserver.observe(pWin.document.body, {{ childList: true, subtree: true }});
+                }}
+            }})();
+            </script>
+            """,
+            height=0,
+        )
+
         cam_view = st.empty()
 
         if st.session_state["last_frame"] is not None:
@@ -210,7 +290,7 @@ with tab_scan:
             debounce=1100,
             start_label="▶️ Mulai Kamera",
             stop_label="⏸️ Jeda Kamera",
-            key="kios-live-scanner",
+            key=f"kios-live-scanner-{facing_mode}",
         )
         st.caption("Kamera otomatis memindai kemasan produk secara langsung tanpa perlu memotret.")
 
