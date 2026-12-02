@@ -191,8 +191,14 @@ with tab_scan:
 
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
-        image_frame = camera_input_live(debounce=600, key="kios-live-scanner")
-        st.caption("Kamera otomatis memindai produk tanpa perlu memotret. Di HP, gunakan ikon putar kamera di sudut kotak kamera untuk beralih ke kamera belakang.")
+        image_frame = camera_input_live(
+            debounce=600,
+            height=380,
+            start_label="▶️ Mulai Kamera",
+            stop_label="⏸️ Jeda Kamera",
+            key="kios-live-scanner",
+        )
+        st.caption("Kamera otomatis memindai kemasan produk secara langsung tanpa perlu memotret.")
 
         if image_frame is not None:
             pil_img = Image.open(image_frame)
