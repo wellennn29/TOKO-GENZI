@@ -2,10 +2,8 @@
 torch
 torchvision
 streamlit
+streamlit-camera-input-live
 ultralytics
 opencv-python-headless
-numpy
-pandas
 pillow
-streamlit-webrtc
-av
+pandas
