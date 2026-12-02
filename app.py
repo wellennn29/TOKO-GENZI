@@ -4,6 +4,7 @@ import sqlite3
 import av
 import pandas as pd
 import streamlit as st
+from PIL import Image
 from ultralytics import YOLO
 from streamlit_webrtc import webrtc_streamer, WebRtcMode, RTCConfiguration
 import database as db
@@ -174,6 +175,7 @@ if "scan_state" not in st.session_state:
         "kode_yolo": None,
         "confidence": 0.0,
         "last_seen": 0.0,
+        "mode": "live",
     }
 
 scan_lock = st.session_state["scan_lock"]
@@ -190,7 +192,7 @@ st.markdown("""
 tab_scan, tab_kelola = st.tabs(["📷 Cek Harga Produk (Live)", "⚙️ Input & Kelola Harga"])
 
 # ==========================================
-# TAB 1: LIVE SCAN TANPA TAKE PHOTO
+# TAB 1: LIVE SCAN & MODE FOTO CEPAT
 # ==========================================
 with tab_scan:
     col_cam, col_info = st.columns([1.15, 1], gap="large")
@@ -198,42 +200,95 @@ with tab_scan:
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
 
-        def video_frame_callback(frame: av.VideoFrame) -> av.VideoFrame:
-            img = frame.to_ndarray(format="bgr24")
-            results = model(img, conf=0.55, verbose=False)
-            annotated_img = results[0].plot()
+        mode_kamera = st.radio(
+            "Pilih Mode Pemindaian:",
+            ["🎥 Live Video (Otomatis)", "📸 Foto Cepat (Anti-Blokir Jaringan HP)"],
+            horizontal=True,
+        )
 
-            detected_code = None
-            best_conf = 0.0
-            for box in results[0].boxes:
-                conf = float(box.conf[0])
-                if conf > best_conf:
-                    best_conf = conf
-                    cls_id = int(box.cls[0])
-                    detected_code = model.names[cls_id]
-
+        if mode_kamera == "🎥 Live Video (Otomatis)":
             with scan_lock:
-                if detected_code is not None:
+                if scan_state.get("mode") == "photo":
+                    scan_state["kode_yolo"] = None
+                    scan_state["mode"] = "live"
+
+            def video_frame_callback(frame: av.VideoFrame) -> av.VideoFrame:
+                img = frame.to_ndarray(format="bgr24")
+                results = model(img, conf=0.55, verbose=False)
+                annotated_img = results[0].plot()
+
+                detected_code = None
+                best_conf = 0.0
+                for box in results[0].boxes:
+                    conf = float(box.conf[0])
+                    if conf > best_conf:
+                        best_conf = conf
+                        cls_id = int(box.cls[0])
+                        detected_code = model.names[cls_id]
+
+                with scan_lock:
+                    if detected_code is not None:
+                        scan_state["kode_yolo"] = detected_code
+                        scan_state["confidence"] = best_conf
+                        scan_state["last_seen"] = time.time()
+                        scan_state["mode"] = "live"
+
+                return av.VideoFrame.from_ndarray(annotated_img, format="bgr24")
+
+            webrtc_streamer(
+                key="kios-live-scanner",
+                mode=WebRtcMode.SENDRECV,
+                rtc_configuration=RTCConfiguration(
+                    {
+                        "iceServers": [
+                            {"urls": ["stun:stun.l.google.com:19302"]},
+                            {"urls": ["stun:stun1.l.google.com:19302"]},
+                            {"urls": ["stun:stun2.l.google.com:19302"]},
+                            {"urls": ["stun:stun3.l.google.com:19302"]},
+                            {"urls": ["stun:stun4.l.google.com:19302"]},
+                        ],
+                        "iceTransportPolicy": "all",
+                    }
+                ),
+                media_stream_constraints={
+                    "video": {"facingMode": "environment"},
+                    "audio": False,
+                },
+                video_frame_callback=video_frame_callback,
+                async_processing=True,
+            )
+            st.caption("Tekan **START** lalu arahkan produk. Jika jaringan seluler/Wi-Fi memblokir video live, pilih **📸 Foto Cepat** di atas.")
+
+        else:
+            foto_produk = st.camera_input("Arahkan kemasan produk lalu tekan tombol kamera")
+            if foto_produk is not None:
+                pil_img = Image.open(foto_produk)
+                results = model(pil_img, conf=0.50, verbose=False)
+                annotated_bgr = results[0].plot()
+                annotated_rgb = annotated_bgr[:, :, ::-1]
+                st.image(annotated_rgb, caption="Hasil Deteksi Visual AI", use_container_width=True)
+
+                detected_code = None
+                best_conf = 0.0
+                for box in results[0].boxes:
+                    conf = float(box.conf[0])
+                    if conf > best_conf:
+                        best_conf = conf
+                        cls_id = int(box.cls[0])
+                        detected_code = model.names[cls_id]
+
+                with scan_lock:
                     scan_state["kode_yolo"] = detected_code
                     scan_state["confidence"] = best_conf
                     scan_state["last_seen"] = time.time()
+                    scan_state["mode"] = "photo"
 
-            return av.VideoFrame.from_ndarray(annotated_img, format="bgr24")
-
-        webrtc_streamer(
-            key="kios-live-scanner",
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=RTCConfiguration(
-                {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
-            ),
-            media_stream_constraints={
-                "video": {"facingMode": "environment"},
-                "audio": False,
-            },
-            video_frame_callback=video_frame_callback,
-            async_processing=True,
-        )
-        st.caption("Tekan tombol **START** sekali, lalu arahkan produk ke kamera tanpa perlu memotret.")
+                if detected_code is None:
+                    st.warning("Kemasan belum terdeteksi. Coba dekatkan produk atau perbaiki pencahayaan lalu ambil foto ulang.")
+            else:
+                with scan_lock:
+                    if scan_state.get("mode") == "photo":
+                        scan_state["kode_yolo"] = None
 
     with col_info:
         st.subheader("Rincian Harga Produk")
@@ -244,8 +299,11 @@ with tab_scan:
                 kode = scan_state["kode_yolo"]
                 conf = scan_state["confidence"]
                 selisih_waktu = time.time() - scan_state["last_seen"]
+                scan_mode = scan_state.get("mode", "live")
 
-            if kode is None or selisih_waktu > 3.0:
+            expired = (selisih_waktu > 3.0) if scan_mode == "live" else False
+
+            if kode is None or expired:
                 st.info("👋 **Menunggu Produk...** Silakan arahkan kemasan barang ke depan kamera.")
                 return
 
