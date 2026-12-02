@@ -88,7 +88,7 @@ def load_model():
 
 model = load_model()
 
-# --- HELPER DATABASE (SESUAI STRUKTUR ASLI) ---
+# --- HELPER DATABASE (DENGAN CACHE AGAR CEPAT) ---
 def get_table_info():
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
@@ -118,6 +118,7 @@ def get_table_info():
     conn.close()
     return table_name, cols
 
+@st.cache_data(ttl=15)
 def get_all_produk_df():
     table_name, _ = get_table_info()
     conn = sqlite3.connect(DB_PATH)
@@ -157,6 +158,7 @@ def simpan_atau_update_produk(kode_yolo, nama_produk, harga_pcs, ket_pack, isi_p
         )
     conn.commit()
     conn.close()
+    get_all_produk_df.clear()
 
 def hapus_produk(kode_yolo):
     table_name, cols = get_table_info()
@@ -165,6 +167,7 @@ def hapus_produk(kode_yolo):
     cursor.execute(f"DELETE FROM {table_name} WHERE LOWER({cols[0]}) = LOWER(?)", (kode_yolo,))
     conn.commit()
     conn.close()
+    get_all_produk_df.clear()
 
 def format_rp(angka):
     try:
@@ -193,7 +196,7 @@ st.markdown("""
 tab_scan, tab_kelola = st.tabs(["📷 Cek Harga Produk (Live)", "⚙️ Input & Kelola Harga"])
 
 # ==========================================
-# TAB 1: LIVE SCAN VIA HTTPS (ANTI-BLOKIR 4G/5G)
+# TAB 1: LIVE SCAN VIA HTTPS (OPTIMIZED)
 # ==========================================
 with tab_scan:
     col_cam, col_info = st.columns([1.15, 1], gap="large")
@@ -271,7 +274,7 @@ with tab_scan:
             cam_view.info("📷 Memuat tampilan kamera... Pastikan izin akses kamera pada browser sudah diizinkan (*Allow*).")
 
         image_frame = camera_input_live(
-            debounce=1100,
+            debounce=550,
             start_label="▶️ Mulai Kamera",
             stop_label="⏸️ Jeda Kamera",
             key=f"kios-live-scanner-{facing_mode}",
@@ -280,12 +283,12 @@ with tab_scan:
 
         if image_frame is not None:
             pil_img = Image.open(image_frame).convert("RGB")
-            max_w = 480
+            max_w = 360
             if pil_img.width > max_w:
                 ratio = max_w / float(pil_img.width)
                 pil_img = pil_img.resize((max_w, int(float(pil_img.height) * ratio)))
 
-            results = model(pil_img, imgsz=320, conf=0.55, verbose=False)
+            results = model(pil_img, imgsz=320, conf=0.55, max_det=3, verbose=False)
 
             annotated_bgr = results[0].plot()
             annotated_rgb = annotated_bgr[:, :, ::-1]
@@ -318,7 +321,7 @@ with tab_scan:
         conf = scan_data["confidence"]
         selisih_waktu = time.time() - scan_data["last_seen"]
 
-        if kode is None or selisih_waktu > 4.0:
+        if kode is None or selisih_waktu > 3.5:
             st.info("👋 **Menunggu Produk...** Silakan arahkan kemasan barang ke depan kamera.")
         else:
             data = cari_produk_by_kode(kode)
