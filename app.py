@@ -1,11 +1,10 @@
 import time
-import threading
 import sqlite3
-import av
 import pandas as pd
 import streamlit as st
+from PIL import Image
 from ultralytics import YOLO
-from streamlit_webrtc import webrtc_streamer, WebRtcMode
+from camera_input_live import camera_input_live
 import database as db
 
 # --- KONFIGURASI HALAMAN ---
@@ -166,18 +165,13 @@ def format_rp(angka):
     except Exception:
         return "Rp 0"
 
-# --- STATE PER SESI PENGGUNA (THREAD-SAFE) ---
-if "scan_lock" not in st.session_state:
-    st.session_state["scan_lock"] = threading.Lock()
-if "scan_state" not in st.session_state:
-    st.session_state["scan_state"] = {
+# --- STATE DETEKSI TERAKHIR ---
+if "last_detected" not in st.session_state:
+    st.session_state["last_detected"] = {
         "kode_yolo": None,
         "confidence": 0.0,
         "last_seen": 0.0,
     }
-
-scan_lock = st.session_state["scan_lock"]
-scan_state = st.session_state["scan_state"]
 
 # --- HEADER ---
 st.markdown("""
@@ -190,18 +184,19 @@ st.markdown("""
 tab_scan, tab_kelola = st.tabs(["📷 Cek Harga Produk (Live)", "⚙️ Input & Kelola Harga"])
 
 # ==========================================
-# TAB 1: LIVE SCAN TANPA TAKE PHOTO
+# TAB 1: LIVE SCAN VIA HTTPS (ANTI-BLOKIR 4G/5G)
 # ==========================================
 with tab_scan:
     col_cam, col_info = st.columns([1.15, 1], gap="large")
 
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
+        image_frame = camera_input_live(debounce=600, key="kios-live-scanner")
+        st.caption("Kamera otomatis memindai produk tanpa perlu memotret. Di HP, gunakan ikon putar kamera di sudut kotak kamera untuk beralih ke kamera belakang.")
 
-        def video_frame_callback(frame: av.VideoFrame) -> av.VideoFrame:
-            img = frame.to_ndarray(format="bgr24")
-            results = model(img, conf=0.55, verbose=False)
-            annotated_img = results[0].plot()
+        if image_frame is not None:
+            pil_img = Image.open(image_frame)
+            results = model(pil_img, conf=0.55, verbose=False)
 
             detected_code = None
             best_conf = 0.0
@@ -212,120 +207,81 @@ with tab_scan:
                     cls_id = int(box.cls[0])
                     detected_code = model.names[cls_id]
 
-            with scan_lock:
-                if detected_code is not None:
-                    scan_state["kode_yolo"] = detected_code
-                    scan_state["confidence"] = best_conf
-                    scan_state["last_seen"] = time.time()
-
-            return av.VideoFrame.from_ndarray(annotated_img, format="bgr24")
-
-        webrtc_streamer(
-            key="kios-live-scanner",
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration={
-                "iceServers": [
-                    {"urls": ["stun:stun.l.google.com:19302"]},
-                    {"urls": ["stun:stun1.l.google.com:19302"]},
-                    {"urls": ["stun:openrelay.metered.ca:80"]},
-                    {
-                        "urls": [
-                            "turn:openrelay.metered.ca:80",
-                            "turn:openrelay.metered.ca:443",
-                            "turn:openrelay.metered.ca:443?transport=tcp",
-                        ],
-                        "username": "openrelayproject",
-                        "credential": "openrelayproject",
-                    },
-                ]
-            },
-            media_stream_constraints={
-                "video": {
-                    "facingMode": "environment",
-                    "width": {"ideal": 640},
-                    "height": {"ideal": 480},
-                },
-                "audio": False,
-            },
-            video_frame_callback=video_frame_callback,
-            async_processing=True,
-        )
-        st.caption("Tekan tombol **START** sekali, lalu arahkan produk ke kamera tanpa perlu memotret.")
+            if detected_code is not None:
+                st.session_state["last_detected"] = {
+                    "kode_yolo": detected_code,
+                    "confidence": best_conf,
+                    "last_seen": time.time(),
+                }
 
     with col_info:
         st.subheader("Rincian Harga Produk")
 
-        @st.fragment(run_every="1s")
-        def tampilkan_panel_harga():
-            with scan_lock:
-                kode = scan_state["kode_yolo"]
-                conf = scan_state["confidence"]
-                selisih_waktu = time.time() - scan_state["last_seen"]
+        scan_data = st.session_state["last_detected"]
+        kode = scan_data["kode_yolo"]
+        conf = scan_data["confidence"]
+        selisih_waktu = time.time() - scan_data["last_seen"]
 
-            if kode is None or selisih_waktu > 3.0:
-                st.info("👋 **Menunggu Produk...** Silakan arahkan kemasan barang ke depan kamera.")
-                return
-
+        if kode is None or selisih_waktu > 3.5:
+            st.info("👋 **Menunggu Produk...** Silakan arahkan kemasan barang ke depan kamera.")
+        else:
             data = cari_produk_by_kode(kode)
             if data is None:
                 st.warning(
                     f"Produk terdeteksi (**{kode}** — {conf*100:.1f}%), tetapi harganya belum diinput. "
                     "Silakan buka tab **Input & Kelola Harga** untuk menambahkan harganya."
                 )
-                return
+            else:
+                vals = list(data.values())
+                nama_produk = vals[1]
+                harga_pcs = int(vals[2] or 0)
+                ket_pack = vals[3] or "Paket Pack"
+                isi_pack = int(vals[4] or 1)
+                harga_pack = int(vals[5] or 0)
+                ket_dus = vals[6] or "Paket Dus"
+                isi_dus = int(vals[7] or 1)
+                harga_dus = int(vals[8] or 0)
 
-            vals = list(data.values())
-            nama_produk = vals[1]
-            harga_pcs = int(vals[2] or 0)
-            ket_pack = vals[3] or "Paket Pack"
-            isi_pack = int(vals[4] or 1)
-            harga_pack = int(vals[5] or 0)
-            ket_dus = vals[6] or "Paket Dus"
-            isi_dus = int(vals[7] or 1)
-            harga_dus = int(vals[8] or 0)
+                st.success(f"### ✅ {nama_produk}")
+                st.caption(f"Kode Deteksi: `{kode}` | Akurasi AI: **{conf*100:.1f}%**")
 
-            st.success(f"### ✅ {nama_produk}")
-            st.caption(f"Kode Deteksi: `{kode}` | Akurasi AI: **{conf*100:.1f}%**")
+                normal_pack = harga_pcs * isi_pack
+                hemat_pack = int(round(((normal_pack - harga_pack) / normal_pack) * 100)) if normal_pack > 0 and harga_pack < normal_pack else 0
 
-            normal_pack = harga_pcs * isi_pack
-            hemat_pack = int(round(((normal_pack - harga_pack) / normal_pack) * 100)) if normal_pack > 0 and harga_pack < normal_pack else 0
+                normal_dus = harga_pcs * isi_dus
+                hemat_dus = int(round(((normal_dus - harga_dus) / normal_dus) * 100)) if normal_dus > 0 and harga_dus < normal_dus else 0
 
-            normal_dus = harga_pcs * isi_dus
-            hemat_dus = int(round(((normal_dus - harga_dus) / normal_dus) * 100)) if normal_dus > 0 and harga_dus < normal_dus else 0
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    st.markdown(f"""
+                    <div class="price-card">
+                        <div class="tier-title">Satuan (Pcs)</div>
+                        <div class="tier-price">{format_rp(harga_pcs)}</div>
+                        <div class="tier-sub">Per 1 item</div>
+                    </div>
+                    """, unsafe_allow_html=True)
 
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                st.markdown(f"""
-                <div class="price-card">
-                    <div class="tier-title">Satuan (Pcs)</div>
-                    <div class="tier-price">{format_rp(harga_pcs)}</div>
-                    <div class="tier-sub">Per 1 item</div>
-                </div>
-                """, unsafe_allow_html=True)
+                with c2:
+                    badge_p = f'<div class="badge-hemat">Lebih Hemat {hemat_pack}%</div>' if hemat_pack > 0 else ""
+                    st.markdown(f"""
+                    <div class="price-card highlight">
+                        <div class="tier-title">Grosir Pack</div>
+                        <div class="tier-price">{format_rp(harga_pack)}</div>
+                        <div class="tier-sub">{ket_pack} ({isi_pack} pcs)</div>
+                        {badge_p}
+                    </div>
+                    """, unsafe_allow_html=True)
 
-            with c2:
-                badge_p = f'<div class="badge-hemat">Lebih Hemat {hemat_pack}%</div>' if hemat_pack > 0 else ""
-                st.markdown(f"""
-                <div class="price-card highlight">
-                    <div class="tier-title">Grosir Pack</div>
-                    <div class="tier-price">{format_rp(harga_pack)}</div>
-                    <div class="tier-sub">{ket_pack} ({isi_pack} pcs)</div>
-                    {badge_p}
-                </div>
-                """, unsafe_allow_html=True)
-
-            with c3:
-                badge_d = f'<div class="badge-hemat">Lebih Hemat {hemat_dus}%</div>' if hemat_dus > 0 else ""
-                st.markdown(f"""
-                <div class="price-card highlight">
-                    <div class="tier-title">Grosir Dus</div>
-                    <div class="tier-price">{format_rp(harga_dus)}</div>
-                    <div class="tier-sub">{ket_dus} ({isi_dus} pcs)</div>
-                    {badge_d}
-                </div>
-                """, unsafe_allow_html=True)
-
-        tampilkan_panel_harga()
+                with c3:
+                    badge_d = f'<div class="badge-hemat">Lebih Hemat {hemat_dus}%</div>' if hemat_dus > 0 else ""
+                    st.markdown(f"""
+                    <div class="price-card highlight">
+                        <div class="tier-title">Grosir Dus</div>
+                        <div class="tier-price">{format_rp(harga_dus)}</div>
+                        <div class="tier-sub">{ket_dus} ({isi_dus} pcs)</div>
+                        {badge_d}
+                    </div>
+                    """, unsafe_allow_html=True)
 
 # ==========================================
 # TAB 2: INPUT & KELOLA DAFTAR HARGA (ADMIN)
