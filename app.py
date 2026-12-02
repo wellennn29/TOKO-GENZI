@@ -34,7 +34,7 @@ st.markdown("""
         background: #ffffff;
         border: 2px solid #e2e8f0;
         border-radius: 14px;
-        padding: 1.2rem;
+        padding: 1rem 0.6rem;
         text-align: center;
         box-shadow: 0 4px 10px rgba(0,0,0,0.04);
         margin-bottom: 0.8rem;
@@ -43,16 +43,22 @@ st.markdown("""
         border-color: #2563eb;
         background: #f8fafc;
     }
-    .tier-title { font-size: 0.9rem; font-weight: 700; color: #475569; text-transform: uppercase; }
-    .tier-price { font-size: 1.65rem; font-weight: 800; color: #0f172a; margin: 0.3rem 0; }
-    .tier-sub { font-size: 0.85rem; color: #64748b; }
+    .tier-title { font-size: 0.85rem; font-weight: 700; color: #475569; text-transform: uppercase; }
+    .tier-price {
+        font-size: 1.35rem;
+        font-weight: 800;
+        color: #0f172a;
+        margin: 0.35rem 0;
+        white-space: nowrap;
+    }
+    .tier-sub { font-size: 0.82rem; color: #64748b; }
     .badge-hemat {
         display: inline-block;
         background: #dcfce7;
         color: #166534;
         font-weight: 700;
-        font-size: 0.8rem;
-        padding: 0.2rem 0.65rem;
+        font-size: 0.78rem;
+        padding: 0.2rem 0.6rem;
         border-radius: 999px;
         margin-top: 0.4rem;
     }
@@ -165,13 +171,15 @@ def format_rp(angka):
     except Exception:
         return "Rp 0"
 
-# --- STATE DETEKSI TERAKHIR ---
+# --- STATE DETEKSI & FRAME TERAKHIR ---
 if "last_detected" not in st.session_state:
     st.session_state["last_detected"] = {
         "kode_yolo": None,
         "confidence": 0.0,
         "last_seen": 0.0,
     }
+if "last_frame" not in st.session_state:
+    st.session_state["last_frame"] = None
 
 # --- HEADER ---
 st.markdown("""
@@ -191,9 +199,15 @@ with tab_scan:
 
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
+        cam_view = st.empty()
+
+        if st.session_state["last_frame"] is not None:
+            cam_view.image(st.session_state["last_frame"], use_container_width=True)
+        else:
+            cam_view.info("📷 Memuat tampilan kamera... Pastikan izin akses kamera pada browser sudah diizinkan (*Allow*).")
+
         image_frame = camera_input_live(
-            debounce=600,
-            height=380,
+            debounce=1100,
             start_label="▶️ Mulai Kamera",
             stop_label="⏸️ Jeda Kamera",
             key="kios-live-scanner",
@@ -201,8 +215,20 @@ with tab_scan:
         st.caption("Kamera otomatis memindai kemasan produk secara langsung tanpa perlu memotret.")
 
         if image_frame is not None:
-            pil_img = Image.open(image_frame)
-            results = model(pil_img, conf=0.55, verbose=False)
+            pil_img = Image.open(image_frame).convert("RGB")
+            max_w = 480
+            if pil_img.width > max_w:
+                ratio = max_w / float(pil_img.width)
+                pil_img = pil_img.resize((max_w, int(float(pil_img.height) * ratio)))
+
+            results = model(pil_img, imgsz=320, conf=0.55, verbose=False)
+
+            annotated_bgr = results[0].plot()
+            annotated_rgb = annotated_bgr[:, :, ::-1]
+            frame_ready = Image.fromarray(annotated_rgb)
+
+            st.session_state["last_frame"] = frame_ready
+            cam_view.image(frame_ready, use_container_width=True)
 
             detected_code = None
             best_conf = 0.0
@@ -228,7 +254,7 @@ with tab_scan:
         conf = scan_data["confidence"]
         selisih_waktu = time.time() - scan_data["last_seen"]
 
-        if kode is None or selisih_waktu > 3.5:
+        if kode is None or selisih_waktu > 4.0:
             st.info("👋 **Menunggu Produk...** Silakan arahkan kemasan barang ke depan kamera.")
         else:
             data = cari_produk_by_kode(kode)
