@@ -2,7 +2,6 @@ import time
 import sqlite3
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 from PIL import Image
 from ultralytics import YOLO
 from camera_input_live import camera_input_live
@@ -200,69 +199,6 @@ with tab_scan:
 
     with col_cam:
         st.subheader("Kamera Pemindai Otomatis")
-
-        arah_kamera = st.radio(
-            "Pilih Arah Kamera (HP):",
-            ["📷 Kamera Belakang", "🤳 Kamera Depan"],
-            horizontal=True,
-            key="pilih_arah_kamera",
-        )
-        facing_mode = "environment" if arah_kamera == "📷 Kamera Belakang" else "user"
-
-        if st.session_state.get("active_facing_mode") != facing_mode:
-            st.session_state["active_facing_mode"] = facing_mode
-            st.session_state["last_frame"] = None
-
-        components.html(
-            f"""
-            <script>
-            (function() {{
-                const targetFacing = "{facing_mode}";
-                window.parent.__kiosFacingMode = targetFacing;
-
-                function patchWindow(win) {{
-                    try {{
-                        if (!win || !win.navigator || !win.navigator.mediaDevices) return;
-                        if (win.__kiosPatched) return;
-                        win.__kiosPatched = true;
-                        const origGetUserMedia = win.navigator.mediaDevices.getUserMedia.bind(win.navigator.mediaDevices);
-                        win.navigator.mediaDevices.getUserMedia = function(constraints) {{
-                            const mode = window.parent.__kiosFacingMode || targetFacing;
-                            const nextConstraints = Object.assign({{}}, constraints);
-                            if (nextConstraints.video) {{
-                                const baseVideo = typeof nextConstraints.video === "object"
-                                    ? Object.assign({{}}, nextConstraints.video)
-                                    : {{}};
-                                baseVideo.facingMode = {{ ideal: mode }};
-                                nextConstraints.video = baseVideo;
-                            }}
-                            return origGetUserMedia(nextConstraints);
-                        }};
-                    }} catch (e) {{}}
-                }}
-
-                function scanIframes() {{
-                    patchWindow(window.parent);
-                    const iframes = window.parent.document.querySelectorAll("iframe");
-                    iframes.forEach((ifr) => {{
-                        try {{
-                            if (ifr.contentWindow) patchWindow(ifr.contentWindow);
-                            ifr.addEventListener("load", () => {{
-                                try {{ patchWindow(ifr.contentWindow); }} catch (e) {{}}
-                            }});
-                        }} catch (e) {{}}
-                    }});
-                }}
-
-                scanIframes();
-                const observer = new window.parent.MutationObserver(() => scanIframes());
-                observer.observe(window.parent.document.body, {{ childList: true, subtree: true }});
-            }})();
-            </script>
-            """,
-            height=0,
-        )
-
         cam_view = st.empty()
 
         if st.session_state["last_frame"] is not None:
@@ -274,7 +210,7 @@ with tab_scan:
             debounce=1100,
             start_label="▶️ Mulai Kamera",
             stop_label="⏸️ Jeda Kamera",
-            key=f"kios-live-scanner-{facing_mode}",
+            key="kios-live-scanner",
         )
         st.caption("Kamera otomatis memindai kemasan produk secara langsung tanpa perlu memotret.")
 
